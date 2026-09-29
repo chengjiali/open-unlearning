@@ -1,3 +1,9 @@
+AGENTS.md
+.codex/
+data/
+wandb/
+
+
 # custom .gitignore
 submit.py
 !src/data/__init__.py
