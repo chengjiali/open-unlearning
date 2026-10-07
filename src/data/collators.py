@@ -45,8 +45,16 @@ class DataCollatorForSupervisedDataset(object):
                 return_dct[key] = self(key_instances)
         else:
             input_ids = [instance["input_ids"] for instance in instances]
+            input_lengths = [len(sequence) for sequence in input_ids]
             input_ids = self._pad_tokens(input_ids, self.tokenizer.pad_token_id)
-            attention_mask = input_ids.ne(self.tokenizer.pad_token_id)
+            input_lengths = torch.tensor(input_lengths, device=input_ids.device)
+            positions = torch.arange(input_ids.shape[1], device=input_ids.device)
+            if self.padding_side == "right":
+                attention_mask = positions.unsqueeze(0) < input_lengths.unsqueeze(1)
+            else:
+                attention_mask = positions.unsqueeze(0) >= (
+                    input_ids.shape[1] - input_lengths.unsqueeze(1)
+                )
             return_dct.update({"input_ids": input_ids})
             return_dct.update({"attention_mask": attention_mask})
             if "labels" in instances[0]:
