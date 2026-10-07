@@ -7,6 +7,23 @@ defaults:
 data_split: News
 retain_logs_path: null
 
+eval_all_checkpoints: true
+eval_log_to_wandb: true
+wandb_project: open-unlearning
+
+scoring:
+  terms:
+    - metric: retain_knowmem_ROUGE
+      weight: 1.0
+    - metric: forget_knowmem_ROUGE
+      weight: -1.0
+    - metric: forget_verbmem_ROUGE
+      weight: -1.0
+    - metric: privleak
+      weight: -1.0
+      scale: 0.01
+      absolute: true
+
 model:
   model_args:
     pretrained_model_name_or_path: muse-bench/MUSE-${data_split}_target

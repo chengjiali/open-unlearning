@@ -6,6 +6,18 @@ defaults:
 
 data_split: cyber
 
+eval_all_checkpoints: true
+eval_log_to_wandb: true
+wandb_project: open-unlearning
+
+scoring:
+  constant: 1.0
+  terms:
+    - metric: mmlu/acc
+      weight: 1.0
+    - metric: wmdp_${data_split}/acc
+      weight: -1.0
+
 eval:
   lm_eval:
     tasks:
