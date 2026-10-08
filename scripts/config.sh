@@ -175,7 +175,7 @@ train() {
         trainer.args.ddp_find_unused_parameters=true \
         trainer.args.gradient_checkpointing=true \
         trainer.args.save_strategy=steps \
-        trainer.args.save_steps=20 \
+        +trainer.args.save_steps=20 \
         "${args[@]}"
 }
 
