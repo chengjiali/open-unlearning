@@ -9,7 +9,7 @@ args:
   logging_steps: 5
   output_dir: ${paths.output_dir}
   logging_dir: ${trainer.args.output_dir}/logs
-  report_to: tensorboard
+  report_to: wandb
   ddp_find_unused_parameters: None
   gradient_checkpointing: False
   optim: paged_adamw_32bit
