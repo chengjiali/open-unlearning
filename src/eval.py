@@ -1,6 +1,7 @@
 import gc
 import json
 import numbers
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -132,6 +133,23 @@ def _save_json(data: dict[str, Any], output_path: Path) -> None:
         json.dump(data, file, indent=4, sort_keys=True)
 
 
+def _symlink_checkpoint_contents(checkpoint: Path, destination: Path) -> None:
+    """Link checkpoint contents, merging into existing destination directories."""
+    for source in checkpoint.iterdir():
+        target = destination / source.name
+        if target.is_dir() and not target.is_symlink():
+            if not source.is_dir():
+                raise IsADirectoryError(f"Cannot replace directory with a link: {target}")
+            _symlink_checkpoint_contents(source, target)
+            continue
+        if target.exists() or target.is_symlink():
+            target.unlink()
+        target.symlink_to(
+            os.path.relpath(source, target.parent),
+            target_is_directory=source.is_dir(),
+        )
+
+
 @hydra.main(version_base=None, config_path="../configs", config_name="eval.yaml")
 def main(cfg: DictConfig):
     """Evaluate a model or all numbered checkpoints in its model directory."""
@@ -253,6 +271,10 @@ def main(cfg: DictConfig):
                 best_summary,
                 output_root / f"{evaluator.name}_SUMMARY.json",
             )
+
+        best_checkpoint = Path(best_record["checkpoint"])
+        if _step(best_checkpoint) is not None and best_checkpoint.is_dir():
+            _symlink_checkpoint_contents(best_checkpoint, best_checkpoint.parent)
 
         if wandb_run is not None:
             wandb_run.summary["eval/best_checkpoint"] = best_record["checkpoint"]

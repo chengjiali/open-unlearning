@@ -17,8 +17,9 @@ args:
   save_only_model: True
   weight_decay: 0.00
   do_train: True
-  do_eval: True
-  eval_on_start: True
-  eval_strategy: epoch
+  do_eval: False
+  eval_on_start: False
+  eval_strategy: 'no'
+  save_final_mode: False
   num_train_epochs: 10
   seed: 0
