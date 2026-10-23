@@ -15,3 +15,8 @@ model:
 mode: eval
 task_name: ???
 seed: 0
+
+# After moving the best checkpoint into the parent folder, delete all other numbered checkpoint folders.
+delete_checkpoints_after_eval: true
+
+status_path: ${paths.output_dir}/status.txt

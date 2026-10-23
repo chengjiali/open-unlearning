@@ -1,8 +1,8 @@
 import gc
 import json
 import numbers
-import os
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +13,7 @@ from omegaconf import DictConfig, OmegaConf, open_dict
 from evals import get_evaluators
 from model import get_model
 from trainer.utils import seed_everything
+from run_status import update_status
 
 
 _CHECKPOINT_PATTERN = re.compile(r"^checkpoint-(\d+)$")
@@ -130,24 +131,56 @@ def _log_checkpoint(
 def _save_json(data: dict[str, Any], output_path: Path) -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("w") as file:
-        json.dump(data, file, indent=4, sort_keys=True)
+        json.dump(data, file, indent=4)
 
 
-def _symlink_checkpoint_contents(checkpoint: Path, destination: Path) -> None:
-    """Link checkpoint contents, merging into existing destination directories."""
+def _checkpoint_scores(
+    record: dict[str, Any], evaluator_name: str | None = None
+) -> dict[str, Any]:
+    scores = {}
+    summaries = record["evaluator_summaries"]
+    if evaluator_name is not None:
+        scores.update(summaries[evaluator_name])
+    else:
+        for summary in summaries.values():
+            scores.update(summary)
+    scores["final_score"] = record["final_score"]
+    return {
+        "step": record["step"],
+        "checkpoint": record["checkpoint"],
+        "scores": scores,
+    }
+
+
+def _remove_checkpoint_eval_outputs(
+    output_root: Path, targets: list[tuple[int | None, str]]
+) -> None:
+    """Remove checkpoint evaluation folders after the root reports are saved."""
+    for step, checkpoint_path in targets:
+        if step is None:
+            continue
+        output_dir = output_root / Path(checkpoint_path).name
+        # Evaluation can be configured to write directly into a model checkpoint.
+        if output_dir.resolve() == Path(checkpoint_path).resolve():
+            continue
+        if output_dir.is_symlink():
+            output_dir.unlink()
+        elif output_dir.is_dir():
+            shutil.rmtree(output_dir)
+
+
+def _move_checkpoint_contents(checkpoint: Path, destination: Path) -> None:
+    """Move checkpoint contents into the destination and remove the emptied folder."""
+    destination.mkdir(parents=True, exist_ok=True)
     for source in checkpoint.iterdir():
         target = destination / source.name
-        if target.is_dir() and not target.is_symlink():
-            if not source.is_dir():
-                raise IsADirectoryError(f"Cannot replace directory with a link: {target}")
-            _symlink_checkpoint_contents(source, target)
-            continue
-        if target.exists() or target.is_symlink():
+        if target.is_symlink():
             target.unlink()
-        target.symlink_to(
-            os.path.relpath(source, target.parent),
-            target_is_directory=source.is_dir(),
-        )
+        if source.is_dir() and not source.is_symlink() and target.is_dir():
+            _move_checkpoint_contents(source, target)
+        else:
+            source.replace(target)
+    checkpoint.rmdir()
 
 
 @hydra.main(version_base=None, config_path="../configs", config_name="eval.yaml")
@@ -170,6 +203,8 @@ def main(cfg: DictConfig):
         )
 
     output_root = Path(str(cfg.paths.output_dir))
+    status_path = Path(str(cfg.get("status_path", output_root / "status.txt")))
+    update_status(status_path, "eval", complete=False)
     evaluators = get_evaluators(cfg.eval)
     wandb_module, wandb_run = _init_wandb(cfg)
     records = []
@@ -236,16 +271,23 @@ def main(cfg: DictConfig):
         else:
             best_record = records[0]
 
+        best_checkpoint = Path(best_record["checkpoint"])
+        move_best_checkpoint = _step(best_checkpoint) is not None and best_checkpoint.is_dir()
+        best_model_path = (
+            str(best_checkpoint.parent) if move_best_checkpoint else best_record["checkpoint"]
+        )
+
         aggregate_summary = {
-            "best_checkpoint": best_record["checkpoint"],
+            "best_checkpoint": best_model_path,
             "best_step": best_record["step"],
+            "final_score": best_record["final_score"],
+            "all_checkpoint_scores": [_checkpoint_scores(record) for record in records],
             "scoring": (
                 OmegaConf.to_container(scoring_cfg, resolve=True)
                 if scoring_cfg is not None
                 else None
             ),
             "mode": "max" if scoring_cfg is not None else None,
-            "final_score": best_record["final_score"],
             "num_checkpoints_evaluated": len(records),
             "all_checkpoint_summaries": {
                 record["checkpoint"]: record for record in records
@@ -253,31 +295,40 @@ def main(cfg: DictConfig):
         }
         _save_json(
             aggregate_summary,
-            output_root / "CHECKPOINT_EVAL_SUMMARY.json",
+            output_root / "all_results.json",
         )
 
         for evaluator_name, evaluator in evaluators.items():
-            best_summary = dict(
-                best_record["evaluator_summaries"][evaluator_name]
-            )
-            best_summary.update(
-                {
-                    "best_checkpoint": best_record["checkpoint"],
-                    "best_step": best_record["step"],
-                    "final_score": best_record["final_score"],
-                }
-            )
+            best_summary = {
+                "best_checkpoint": best_model_path,
+                "best_step": best_record["step"],
+                "final_score": best_record["final_score"],
+                **_checkpoint_scores(best_record, evaluator_name)["scores"],
+                "all_checkpoint_scores": [
+                    _checkpoint_scores(record, evaluator_name) for record in records
+                ],
+            }
             _save_json(
                 best_summary,
                 output_root / f"{evaluator.name}_SUMMARY.json",
             )
 
-        best_checkpoint = Path(best_record["checkpoint"])
-        if _step(best_checkpoint) is not None and best_checkpoint.is_dir():
-            _symlink_checkpoint_contents(best_checkpoint, best_checkpoint.parent)
+        if move_best_checkpoint:
+            _move_checkpoint_contents(best_checkpoint, best_checkpoint.parent)
+            if bool(cfg.get("delete_checkpoints_after_eval", True)):
+                for checkpoint in best_checkpoint.parent.iterdir():
+                    if (
+                        _step(checkpoint) is None
+                        or not checkpoint.is_dir()
+                    ):
+                        continue
+                    if checkpoint.is_symlink():
+                        checkpoint.unlink()
+                    else:
+                        shutil.rmtree(checkpoint)
 
         if wandb_run is not None:
-            wandb_run.summary["eval/best_checkpoint"] = best_record["checkpoint"]
+            wandb_run.summary["eval/best_checkpoint"] = best_model_path
             wandb_run.summary["eval/best_step"] = best_record[
                 "step"
             ]
@@ -288,6 +339,9 @@ def main(cfg: DictConfig):
     finally:
         if wandb_run is not None:
             wandb_run.finish()
+
+    _remove_checkpoint_eval_outputs(output_root, targets)
+    update_status(status_path, "eval", complete=True)
 
 
 if __name__ == "__main__":

@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import hydra
 from omegaconf import DictConfig
 from data import get_data, get_collators
@@ -5,6 +7,7 @@ from model import get_model
 from trainer import load_trainer
 from evals import get_evaluators
 from trainer.utils import seed_everything
+from run_status import update_status
 
 
 @hydra.main(version_base=None, config_path="../configs", config_name="train.yaml")
@@ -57,9 +60,14 @@ def main(cfg: DictConfig):
     )
 
     if trainer_args.do_train:
+        status_path = Path(trainer_args.output_dir) / "status.txt"
+        if trainer.is_world_process_zero():
+            update_status(status_path, "train", complete=False)
         trainer.train()
         trainer.save_state()
-        trainer.save_model(trainer_args.output_dir)
+        # trainer.save_model(trainer_args.output_dir)
+        if trainer.is_world_process_zero():
+            update_status(status_path, "train", complete=True)
 
     if trainer_args.do_eval:
         trainer.evaluate(metric_key_prefix="eval")
