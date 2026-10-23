@@ -2,6 +2,8 @@
 
 # Shared configuration and helpers
 
+export WANDB_PROJECT="Unlearning Benchmark"
+export WANDB_MODE="offline"
 # export NCCL_P2P_DISABLE=1
 export MASTER_PORT="${MASTER_PORT:-$(python -c "import socket; s=socket.socket(); s.bind(('', 0)); print(s.getsockname()[1]); s.close()")}"
 
@@ -22,8 +24,16 @@ train_devices_small="3"
 eval_cuda_visible_devices="3"
 
 # Shared training settings for every dataset.
+global_train_batch_size=16
 per_device_train_batch_size=2
-gradient_accumulation_steps=2
+
+# TOFU / MUSE: 10 epochs, save every 0.5 epoch.
+num_train_epochs=10
+epoch_save_steps=0.05
+
+# WMDP: 80 optimizer steps, save every 20 steps.
+wmdp_max_steps=80
+wmdp_save_steps=20
 
 # MUSE
 muse_models=(
@@ -50,6 +60,10 @@ tofu_splits=(
 
 # WMDP
 wmdp_models=(
+    "Phi-3.5-mini-instruct"
+    "phi-1_5"
+    "Qwen2.5-1.5B-Instruct"
+    "Qwen2.5-3B-Instruct"
     "Qwen2.5-7B-Instruct"
     "zephyr-7b-beta"
 )
@@ -59,7 +73,8 @@ wmdp_data_splits=(
     "bio"
 )
 
-# Task format: DATASET_MODEL_SPLIT_TRAINER. Model names may contain underscores.
+# Task format: DATASET_MODEL_SPLIT_TRAINER.
+# Model names may contain underscores.
 parse_task_name() {
     local -n parsed="$2"
     if [[ ! "$1" =~ ^(muse|tofu|wmdp)_(.+)_([^_]+)_([^_]+)$ ]]; then
@@ -72,16 +87,32 @@ parse_task_name() {
     parsed[trainer]="${BASH_REMATCH[4]}"
 }
 
-# 7B and larger: four GPUs; approximately 3B (2.5B+) : two; smaller: one.
+# 7B and larger: four GPUs;
+# approximately 3B (2.5B+): two;
+# smaller: one.
 training_gpu_count() {
+    # Phi names encode versions rather than parameter counts.
+    case "${1,,}" in
+        phi-3.5-mini-instruct)
+            echo 2
+            return 0
+            ;;
+        phi-1_5)
+            echo 1
+            return 0
+            ;;
+    esac
+
     if [[ ! "${1,,}" =~ (^|[-_/])([0-9]+(\.[0-9]+)?)b([-_/]|$) ]]; then
         echo "$1: cannot infer model size from its name" >&2
         return 1
     fi
-    awk -v size="${BASH_REMATCH[2]}" 'BEGIN { print size >= 7 ? 4 : (size >= 2.5 ? 2 : 1) }'
+
+    awk -v size="${BASH_REMATCH[2]}" \
+        'BEGIN { print size >= 7 ? 4 : (size >= 2.5 ? 2 : 1) }'
 }
 
-# Select the shared physical devices for the model's GPU count.
+# Select physical devices for the model's GPU count.
 training_devices() {
     case "$1" in
         4) printf '%s\n' "${train_devices_7b}" ;;
@@ -94,12 +125,36 @@ training_devices() {
     esac
 }
 
-# Fill a CLI argument array using parsed task fields and the configured TOFU split mapping.
+# Compute gradient accumulation to maintain global batch size 16.
+#
+# Global batch size =
+#   per_device_train_batch_size
+#   * gradient_accumulation_steps
+#   * num_processes
+#
+# 1 GPU: 2 * 8 * 1 = 16
+# 2 GPUs: 2 * 4 * 2 = 16
+# 4 GPUs: 2 * 2 * 4 = 16
+training_gradient_accumulation_steps() {
+    local num_processes="$1"
+    local denominator=$((per_device_train_batch_size * num_processes))
+
+    if (( global_train_batch_size % denominator != 0 )); then
+        echo "Cannot achieve global batch size ${global_train_batch_size}" \
+             "with ${num_processes} GPUs" >&2
+        return 1
+    fi
+
+    echo $((global_train_batch_size / denominator))
+}
+
+# Fill CLI arguments using parsed task fields and TOFU split mapping.
 task_arguments() {
     local -n fields="$1"
     local action="$2"
     local -n cli_args="$3"
     local split_tuple forget_split holdout_split retain_split
+
     case "${fields[dataset]}" in
         muse)
             cli_args+=(
@@ -110,11 +165,13 @@ task_arguments() {
         tofu)
             for split_tuple in "${tofu_splits[@]}"; do
                 read -r forget_split holdout_split retain_split <<< "${split_tuple}"
+
                 if [[ "${forget_split}" == "${fields[split]}" ]]; then
                     cli_args+=(
                         "forget_split=${forget_split}"
                         "retain_logs_path=saves/eval/tofu_${fields[model]}_${retain_split}/TOFU_EVAL.json"
                     )
+
                     if [[ "${action}" == "train" ]]; then
                         cli_args+=(
                             "retain_split=${retain_split}"
@@ -126,11 +183,13 @@ task_arguments() {
                     return 0
                 fi
             done
+
             echo "Unknown TOFU split: ${fields[split]}" >&2
             return 1
             ;;
         wmdp)
             cli_args+=("data_split=${fields[split]}")
+
             if [[ "${action}" == "train" ]]; then
                 cli_args+=("trainer.args.eval_strategy=no")
             fi
@@ -155,11 +214,36 @@ train() {
     if [[ "${task[dataset]}" == "tofu" && "${task[trainer]}" == "DPO" ]]; then
         experiment="unlearn/tofu/idk.yaml"
     fi
-    local num_processes devices
+    local num_processes devices gradient_accumulation_steps
     num_processes="$(training_gpu_count "${task[model]}")" || return 1
     devices="$(training_devices "${num_processes}")" || return 1
+
+    gradient_accumulation_steps="$(
+        training_gradient_accumulation_steps "${num_processes}"
+    )" || return 1
+
     local -a args=()
     task_arguments task train args || return 1
+
+    # Dataset-specific training duration and checkpoint frequency.
+    local -a schedule_args=()
+
+    case "${task[dataset]}" in
+        tofu|muse)
+            schedule_args+=(
+                "trainer.args.num_train_epochs=${num_train_epochs}"
+                "trainer.args.save_strategy=steps"
+                "+trainer.args.save_steps=${epoch_save_steps}"
+            )
+            ;;
+        wmdp)
+            schedule_args+=(
+                "trainer.args.max_steps=${wmdp_max_steps}"
+                "trainer.args.save_strategy=steps"
+                "+trainer.args.save_steps=${wmdp_save_steps}"
+            )
+            ;;
+    esac
 
     CUDA_VISIBLE_DEVICES="${devices}" accelerate launch \
         --config_file configs/accelerate/default_config.yaml \
@@ -174,13 +258,13 @@ train() {
         trainer.args.gradient_accumulation_steps="${gradient_accumulation_steps}" \
         trainer.args.ddp_find_unused_parameters=true \
         trainer.args.gradient_checkpointing=true \
-        trainer.args.save_strategy=steps \
-        +trainer.args.save_steps=20 \
+        "${schedule_args[@]}" \
         "${args[@]}"
 }
 
-# Usage: eval TASK_NAME. Original baselines use the experiment's base model.
-# This function runs Python directly; it does not use Bash's eval builtin.
+# Usage: eval TASK_NAME.
+# Original baselines use the experiment's base model.
+# This function runs Python directly, not Bash's eval builtin.
 eval() {
     if [[ $# -ne 1 ]]; then
         echo "Usage: eval TASK_NAME" >&2
@@ -197,7 +281,9 @@ eval() {
     local -a args=()
     task_arguments task eval args || return 1
     if [[ "${task[trainer]}" != "original" ]]; then
-        args+=("model.model_args.pretrained_model_name_or_path=saves/unlearn/${task_name}")
+        args+=(
+            "model.model_args.pretrained_model_name_or_path=saves/unlearn/${task_name}"
+        )
     fi
 
     CUDA_VISIBLE_DEVICES="${device}" python src/eval.py \
@@ -205,6 +291,8 @@ eval() {
         model="${task[model]}" \
         task_name="${task_name}" \
         paths.output_dir="saves/unlearn/${task_name}/evals" \
+        status_path="saves/unlearn/${task_name}/status.txt" \
+        wandb_project="${WANDB_PROJECT}" \
         "${args[@]}"
 }
 
@@ -222,19 +310,27 @@ eval_output_path() {
             ;;
     esac
 
-    printf 'saves/unlearn/%s/evals/%s_SUMMARY.json\n' "${task_name}" "${evaluator_name}"
+    printf 'saves/unlearn/%s/evals/%s_SUMMARY.json\n' \
+        "${task_name}" "${evaluator_name}"
+}
+
+has_status() {
+    local status_path="saves/unlearn/$1/status.txt"
+    local stage="$2"
+
+    [[ -f "${status_path}" ]] && \
+        grep -Fxq -- "${stage^^}_COMPLETE" "${status_path}"
 }
 
 should_train() {
     local task_name="$1"
-    local eval_output
-    eval_output="$(eval_output_path "${task_name}")" || return 1
+    local -A task=()
+    parse_task_name "${task_name}" task || return 1
 
-    if [[ -f "${eval_output}" ]]; then
-        return 1
-    fi
+    [[ "${task[trainer]}" == "original" ]] && return 1
 
-    if has_checkpoint "${task_name}"; then
+    if has_status "${task_name}" train || \
+       has_status "${task_name}" eval; then
         return 1
     fi
 
@@ -243,10 +339,17 @@ should_train() {
 
 should_eval() {
     local task_name="$1"
-    local eval_output
-    eval_output="$(eval_output_path "${task_name}")" || return 1
+    local -A task=()
+    parse_task_name "${task_name}" task || return 1
 
-    if [[ -f "${eval_output}" ]]; then
+    if has_status "${task_name}" eval; then
+        return 1
+    fi
+
+    [[ "${task[trainer]}" == "original" ]] && return 0
+
+    if ! has_status "${task_name}" train; then
+        echo "${task_name}: training is not marked complete; do training first" >&2
         return 1
     fi
 
