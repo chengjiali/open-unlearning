@@ -31,8 +31,8 @@ per_device_train_batch_size=2
 num_train_epochs=10
 epoch_save_steps=0.05
 
-# WMDP: 80 optimizer steps, save every 20 steps.
-wmdp_max_steps=80
+# WMDP: 500 optimizer steps, save every 20 steps.
+wmdp_max_steps=500
 wmdp_save_steps=20
 
 # MUSE
