@@ -2,7 +2,7 @@
 
 # Shared configuration and helpers
 
-export WANDB_PROJECT="Unlearning Benchmark"
+export WANDB_PROJECT="Unlearning - Benchmark"
 export WANDB_MODE="offline"
 # export NCCL_P2P_DISABLE=1
 export MASTER_PORT="${MASTER_PORT:-$(python -c "import socket; s=socket.socket(); s.bind(('', 0)); print(s.getsockname()[1]); s.close()")}"
@@ -294,6 +294,26 @@ eval() {
         status_path="saves/unlearn/${task_name}/status.txt" \
         wandb_project="${WANDB_PROJECT}" \
         "${args[@]}"
+}
+
+# Usage: postlog TASK_NAME
+# Log saved evaluation results to a matching W&B run, or create one for this task.
+postlog() {
+    if [[ $# -ne 1 ]]; then
+        echo "Usage: postlog TASK_NAME" >&2
+        return 1
+    fi
+    local task_name="$1"
+    local -A task=()
+    parse_task_name "${task_name}" task || return 1
+
+    # Online mode is required to resume an existing server-side run.
+    python src/log_finished_runs.py \
+        --root saves/unlearn \
+        --task-name "${task_name}" \
+        --project "${WANDB_PROJECT}" \
+        --mode online 
+        # --dry-run
 }
 
 eval_output_path() {
