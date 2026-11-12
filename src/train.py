@@ -2,12 +2,23 @@ from pathlib import Path
 
 import hydra
 from omegaconf import DictConfig
+from transformers.integrations import WandbCallback
 from data import get_data, get_collators
 from model import get_model
 from trainer import load_trainer
 from evals import get_evaluators
 from trainer.utils import seed_everything
 from run_status import update_status
+from wandb_logging import save_wandb_config
+
+
+class WandbConfigCallback(WandbCallback):
+    """Save run metadata as soon as the Trainer initializes W&B."""
+
+    def setup(self, args, state, model, **kwargs):
+        super().setup(args, state, model, **kwargs)
+        if state.is_world_process_zero and self._wandb.run is not None:
+            save_wandb_config(self._wandb.run, args.output_dir)
 
 
 @hydra.main(version_base=None, config_path="../configs", config_name="train.yaml")
@@ -58,6 +69,10 @@ def main(cfg: DictConfig):
         evaluators=evaluators,
         template_args=template_args,
     )
+
+    if "wandb" in trainer_args.report_to:
+        trainer.pop_callback(WandbCallback)
+        trainer.add_callback(WandbConfigCallback)
 
     if trainer_args.do_train:
         status_path = Path(trainer_args.output_dir) / "status.txt"
