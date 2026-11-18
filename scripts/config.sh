@@ -411,11 +411,20 @@ postlog() {
     local -A task=()
     parse_task_name "${task_name}" task || return 1
 
+<<<<<<< HEAD
+=======
+    # Online mode is required to resume an existing server-side run.
+>>>>>>> main
     python src/log_finished_runs.py \
         --root saves/unlearn \
         --task-name "${task_name}" \
         --project "${WANDB_PROJECT}" \
+<<<<<<< HEAD
         --mode online
+=======
+        --mode online 
+        # --dry-run
+>>>>>>> main
 }
 
 eval_output_path() {

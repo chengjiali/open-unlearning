@@ -1,6 +1,6 @@
 import gc
 import json
-import numbers
+import os
 import re
 import shutil
 from pathlib import Path
@@ -14,6 +14,7 @@ from evals import get_evaluators
 from model import get_model
 from trainer.utils import seed_everything
 from run_status import update_status
+from wandb_logging import checkpoint_metrics, load_wandb_config, log_all_metrics
 
 
 _CHECKPOINT_PATTERN = re.compile(r"^checkpoint-(\d+)$")
@@ -94,11 +95,21 @@ def _init_wandb(cfg: DictConfig):
             "eval_log_to_wandb is enabled, but wandb is not installed."
         ) from exc
 
+    run_config = load_wandb_config(
+        cfg.model.model_args.pretrained_model_name_or_path
+    )
+    entity = (
+        run_config.get("entity")
+        or cfg.get("wandb_entity")
+        or os.environ.get("WANDB_ENTITY")
+    )
+
     run = wandb.init(
-        project=str(cfg.get("wandb_project", "open-unlearning")),
-        name=str(cfg.get("wandb_run_name", cfg.task_name)),
-        id=cfg.get("wandb_run_id", None),
-        resume=str(cfg.get("wandb_resume", "allow")),
+        project=run_config["project"],
+        entity=entity,
+        name=run_config["run_name"],
+        id=run_config["run_id"],
+        resume="must",
     )
     wandb.define_metric("eval/step")
     wandb.define_metric("eval/*", step_metric="eval/step")
@@ -115,16 +126,9 @@ def _log_checkpoint(
     if wandb_module is None:
         return
 
-    metrics = {
-        "eval/checkpoint": checkpoint_path,
-        "eval/step": step or 0,
-    }
-    for summary in evaluator_summaries.values():
-        for metric_name, value in summary.items():
-            if isinstance(value, numbers.Real) and not isinstance(value, bool):
-                metrics[f"eval/{metric_name}"] = float(value)
-    if final_score is not None:
-        metrics["eval/final_score"] = final_score
+    metrics = checkpoint_metrics(
+        checkpoint_path, step, evaluator_summaries, final_score
+    )
     wandb_module.log(metrics)
 
 
@@ -336,6 +340,17 @@ def main(cfg: DictConfig):
                 "final_score"
             ]
             wandb_run.summary["eval/num_checkpoints_evaluated"] = len(records)
+            log_all_metrics(
+                wandb_module,
+                wandb_run,
+                [
+                    checkpoint_metrics(
+                        record["checkpoint"], record["step"],
+                        record["evaluator_summaries"], record["final_score"],
+                    )
+                    for record in records
+                ],
+            )
     finally:
         if wandb_run is not None:
             wandb_run.finish()
