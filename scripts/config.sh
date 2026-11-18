@@ -2,6 +2,9 @@
 
 # Shared configuration and helpers
 
+# Use HTTP downloads to avoid the shared Xet chunk cache has mixed ownership.
+export HF_HUB_DISABLE_XET=1
+
 export WANDB_PROJECT="Unlearning - Benchmark"
 export WANDB_MODE="offline"
 # export NCCL_P2P_DISABLE=1
