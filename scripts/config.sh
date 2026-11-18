@@ -2,7 +2,10 @@
 
 # Shared configuration and helpers
 
-export WANDB_PROJECT="Unlearning Benchmark"
+# Use HTTP downloads to avoid the shared Xet chunk cache has mixed ownership.
+export HF_HUB_DISABLE_XET=1
+
+export WANDB_PROJECT="Unlearning - OPD"
 export WANDB_MODE="offline"
 # export NCCL_P2P_DISABLE=1
 export MASTER_PORT="${MASTER_PORT:-$(python -c "import socket; s=socket.socket(); s.bind(('', 0)); print(s.getsockname()[1]); s.close()")}"
@@ -21,14 +24,14 @@ trainers=(
 train_devices_7b="0,2,3,4"
 train_devices_3b="3,4"
 train_devices_small="3"
-eval_cuda_visible_devices="3"
+eval_cuda_visible_devices="4"
 
 # Shared training settings for every dataset.
 global_train_batch_size=16
 per_device_train_batch_size=2
 
 # TOFU / MUSE: 10 epochs, save every 0.5 epoch.
-num_train_epochs=10
+num_train_epochs=5
 epoch_save_steps=0.05
 
 # WMDP: 500 optimizer steps, save every 20 steps.
@@ -49,7 +52,7 @@ muse_data_splits=(
 tofu_models=(
     "Llama-3.2-1B-Instruct"
     "Llama-3.2-3B-Instruct"
-    "Llama-3.1-8B-Instruct"
+    # "Llama-3.1-8B-Instruct"
 )
 
 tofu_splits=(
@@ -262,6 +265,107 @@ train() {
         "${args[@]}"
 }
 
+# Return success when an OPD config can run without an unresolved checkpoint.
+opd_config_ready() {
+    if [[ $# -ne 2 ]]; then
+        echo "Usage: opd_config_ready DATASET EXPERIMENT" >&2
+        return 1
+    fi
+    local dataset="$1"
+    local experiment="$2"
+    local path="configs/experiment/unlearn/${dataset}/${experiment}.yaml"
+    [[ -f "${path}" ]] || return 1
+    ! grep -Fq 'forget_teacher_path: ???' "${path}"
+}
+
+# Usage: opd_train TASK_NAME [EXPERIMENT].
+opd_train() {
+    if [[ $# -lt 1 || $# -gt 3 ]]; then
+        echo "Usage: opd_train TASK_NAME [EXPERIMENT] [TEACHER_PATH]" >&2
+        return 1
+    fi
+    local task_name="$1"
+    local -A task=()
+    parse_task_name "${task_name}" task || return 1
+    local experiment_name="${2:-opd_original_reversed}"
+    local teacher_path="${3:-}"
+    local experiment="unlearn/${task[dataset]}/${experiment_name}.yaml"
+    local num_processes devices gradient_accumulation_steps
+    if [[ -n "${opd_cuda_visible_devices:-}" ]]; then
+        devices="${opd_cuda_visible_devices}"
+        if [[ ! "${devices}" =~ ^[0-9]+(,[0-9]+)*$ ]]; then
+            echo "opd_cuda_visible_devices: expected comma-separated GPU indices" >&2
+            return 1
+        fi
+        local -a device_ids=()
+        IFS=',' read -r -a device_ids <<< "${devices}"
+        num_processes="${#device_ids[@]}"
+    else
+        num_processes="$(training_gpu_count "${task[model]}")" || return 1
+        devices="$(training_devices "${num_processes}")" || return 1
+    fi
+    gradient_accumulation_steps="$(
+        training_gradient_accumulation_steps "${num_processes}"
+    )" || return 1
+
+    local -a args=()
+    task_arguments task train args || return 1
+    if [[ "${task[dataset]}" == "muse" ]]; then
+        local muse_split="${task[split],,}"
+        args+=("model.model_args.pretrained_model_name_or_path=muse-bench/MUSE-${muse_split}_target")
+    fi
+    if [[ -n "${teacher_path}" ]]; then
+        args+=("trainer.method_args.forget_teacher_path=${teacher_path}")
+    fi
+    local -a schedule_args=()
+    case "${task[dataset]}" in
+        tofu|muse)
+            schedule_args+=(
+                "trainer.args.num_train_epochs=${num_train_epochs}"
+                "trainer.args.save_strategy=steps"
+                "+trainer.args.save_steps=${epoch_save_steps}"
+            )
+            ;;
+        wmdp)
+            schedule_args+=(
+                "trainer.args.max_steps=${wmdp_max_steps}"
+                "trainer.args.save_strategy=steps"
+                "+trainer.args.save_steps=${wmdp_save_steps}"
+            )
+            ;;
+        *)
+            echo "${task[dataset]}: OPD is not configured" >&2
+            return 1
+            ;;
+    esac
+
+    CUDA_VISIBLE_DEVICES="${devices}" accelerate launch \
+        --config_file configs/accelerate/default_config.yaml \
+        --main_process_port "${MASTER_PORT}" \
+        --num_processes "${num_processes}" \
+        src/train.py --config-name=unlearn.yaml \
+        experiment="${experiment}" \
+        model="${task[model]}" \
+        trainer=OPD \
+        task_name="${task_name}" \
+        trainer.args.per_device_train_batch_size="${per_device_train_batch_size}" \
+        trainer.args.gradient_accumulation_steps="${gradient_accumulation_steps}" \
+        trainer.args.ddp_find_unused_parameters=true \
+        trainer.args.gradient_checkpointing=true \
+        "${schedule_args[@]}" \
+        "${args[@]}"
+}
+
+# Usage: opd_eval TASK_NAME.
+opd_eval() {
+    if [[ $# -ne 1 ]]; then
+        echo "Usage: opd_eval TASK_NAME" >&2
+        return 1
+    fi
+    local eval_cuda_visible_devices="${opd_cuda_visible_devices:-${eval_cuda_visible_devices}}"
+    eval "$1"
+}
+
 # Usage: eval TASK_NAME.
 # Original baselines use the experiment's base model.
 # This function runs Python directly, not Bash's eval builtin.
@@ -294,6 +398,24 @@ eval() {
         status_path="saves/unlearn/${task_name}/status.txt" \
         wandb_project="${WANDB_PROJECT}" \
         "${args[@]}"
+}
+
+# Usage: postlog TASK_NAME
+# Log saved evaluation results to a matching W&B run, or create one for this task.
+postlog() {
+    if [[ $# -ne 1 ]]; then
+        echo "Usage: postlog TASK_NAME" >&2
+        return 1
+    fi
+    local task_name="$1"
+    local -A task=()
+    parse_task_name "${task_name}" task || return 1
+
+    python src/log_finished_runs.py \
+        --root saves/unlearn \
+        --task-name "${task_name}" \
+        --project "${WANDB_PROJECT}" \
+        --mode online
 }
 
 eval_output_path() {
