@@ -27,6 +27,7 @@ train_devices_small="3"
 eval_cuda_visible_devices="3"
 
 # Shared training settings for every dataset.
+learning_rates=("5e-5" "1e-5" "5e-6")
 global_train_batch_size=16
 per_device_train_batch_size=2
 
@@ -76,12 +77,19 @@ wmdp_data_splits=(
     "bio"
 )
 
-# Task format: DATASET_MODEL_SPLIT_TRAINER.
+# Task format: DATASET_MODEL_SPLIT_TRAINER-lrLR.
+# Also accept existing tasks without LR, including original baselines.
 # Model names may contain underscores.
 parse_task_name() {
     local -n parsed="$2"
-    if [[ ! "$1" =~ ^(muse|tofu|wmdp)_(.+)_([^_]+)_([^_]+)$ ]]; then
-        echo "$1: expected DATASET_MODEL_SPLIT_TRAINER" >&2
+    local name="$1"
+    parsed[lr]=""
+    if [[ "${name}" =~ -lr([0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?)$ ]]; then
+        parsed[lr]="${BASH_REMATCH[1]}"
+        name="${name%-lr*}"
+    fi
+    if [[ ! "${name}" =~ ^(muse|tofu|wmdp)_(.+)_([^_]+)_([^_]+)$ ]]; then
+        echo "$1: expected DATASET_MODEL_SPLIT_TRAINER-lrLR" >&2
         return 1
     fi
     parsed[dataset]="${BASH_REMATCH[1]}"
@@ -218,8 +226,19 @@ train() {
         experiment="unlearn/tofu/idk.yaml"
     fi
     local num_processes devices gradient_accumulation_steps
-    num_processes="$(training_gpu_count "${task[model]}")" || return 1
-    devices="$(training_devices "${num_processes}")" || return 1
+    if [[ -n "${DEVICE:-}" ]]; then
+        devices="${DEVICE}"
+        if [[ ! "${devices}" =~ ^[0-9]+(,[0-9]+)*$ ]]; then
+            echo "DEVICE: expected comma-separated GPU indices" >&2
+            return 1
+        fi
+        local -a device_ids=()
+        IFS=',' read -r -a device_ids <<< "${devices}"
+        num_processes="${#device_ids[@]}"
+    else
+        num_processes="$(training_gpu_count "${task[model]}")" || return 1
+        devices="$(training_devices "${num_processes}")" || return 1
+    fi
 
     gradient_accumulation_steps="$(
         training_gradient_accumulation_steps "${num_processes}"
@@ -227,6 +246,9 @@ train() {
 
     local -a args=()
     task_arguments task train args || return 1
+    if [[ -n "${task[lr]}" ]]; then
+        args+=("trainer.args.learning_rate=${task[lr]}")
+    fi
 
     # Dataset-specific training duration and checkpoint frequency.
     local -a schedule_args=()
@@ -276,7 +298,7 @@ eval() {
     local task_name="$1"
     local -A task=()
     parse_task_name "${task_name}" task || return 1
-    local device="${eval_cuda_visible_devices}"
+    local device="${DEVICE:-${eval_cuda_visible_devices}}"
     if [[ -z "${device}" || "${device}" == *,* ]]; then
         echo "eval_cuda_visible_devices: evaluation requires exactly one GPU" >&2
         return 1
