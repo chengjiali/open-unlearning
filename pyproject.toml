@@ -36,7 +36,8 @@ dependencies = [
     "tensorboard==2.18.0",
     "scikit-learn==1.7.2",
     "deepspeed==0.18.2",
-    "wandb==0.21.4",
+    "wandb==0.31.2",
+    "wandb-workspaces==0.4.13",
 ]
 
 [project.urls]
