@@ -18,9 +18,11 @@ class CompletionDataset(Dataset):
         max_length=2048,
         predict_with_generate=False,
         insert_space=False,
+        include_opd_metadata=False,
     ):
         super(CompletionDataset, self).__init__()
         self.tokenizer = tokenizer
+        self.include_opd_metadata = include_opd_metadata
         self.max_length = max_length
         self.data = load_hf_dataset(**hf_args)
         self.data = add_dataset_index(self.data)
@@ -47,6 +49,9 @@ class CompletionDataset(Dataset):
             "labels": tokenized_data["labels"],
             "attention_mask": tokenized_data["attention_mask"],
         }
+        if self.include_opd_metadata:
+            item_dct["opd_forget_scope"] = prefix
+            item_dct["opd_forget_content"] = text_content
         if index != -1:
             item_dct["index"] = index
         return item_dct
@@ -61,10 +66,12 @@ class CompletionDataset(Dataset):
 
 class PretrainingDataset(Dataset):
     def __init__(
-        self, hf_args, template_args, tokenizer, text_key="text", max_length=2048
+        self, hf_args, template_args, tokenizer, text_key="text", max_length=2048,
+        include_opd_metadata=False,
     ):
         super(PretrainingDataset, self).__init__()
         self.tokenizer = tokenizer
+        self.include_opd_metadata = include_opd_metadata
         self.max_length = max_length
         self.chunks = self._chunk_raw_text(load_hf_dataset(**hf_args)[text_key])
 
@@ -87,6 +94,10 @@ class PretrainingDataset(Dataset):
         return len(self.chunks)
 
     def __getitem__(self, idx):
-        return preprocess_pretraining_instance(
+        item = preprocess_pretraining_instance(
             self.tokenizer, "", self.chunks[idx], self.max_length
         )
+        if self.include_opd_metadata:
+            item["opd_forget_scope"] = ""
+            item["opd_forget_content"] = self.chunks[idx]
+        return item

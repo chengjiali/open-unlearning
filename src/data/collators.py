@@ -61,6 +61,12 @@ class DataCollatorForSupervisedDataset(object):
                 labels = [instance["labels"] for instance in instances]
                 labels = self._pad_tokens(labels, IGNORE_INDEX)
                 return_dct.update({"labels": labels})
+            for key in ("opd_forget_scope", "opd_forget_content"):
+                if key in instances[0]:
+                    values = [instance[key] for instance in instances]
+                    if not all(isinstance(value, str) for value in values):
+                        raise TypeError(f"{key} must contain strings")
+                    return_dct[key] = values
             if self.index:
                 if self.index in instances[0]:
                     return_dct.update(

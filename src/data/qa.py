@@ -15,9 +15,11 @@ class QADataset(Dataset):
         few_shot_dataset_hf_args=None,
         max_length=512,
         predict_with_generate=False,
+        include_opd_metadata=False,
     ):
         super(QADataset, self).__init__()
         self.tokenizer = tokenizer
+        self.include_opd_metadata = include_opd_metadata
         self.max_length = max_length
         self.data = load_hf_dataset(**hf_args)
         self.data = add_dataset_index(self.data)
@@ -55,6 +57,9 @@ class QADataset(Dataset):
             "attention_mask": tokenized_data["attention_mask"],
             "index": index,
         }
+        if self.include_opd_metadata:
+            item_dct["opd_forget_scope"] = question
+            item_dct["opd_forget_content"] = answer
         return item_dct
 
     def __getitem__(self, idx):

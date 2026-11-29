@@ -1,0 +1,15 @@
+# @package _global_
+
+defaults:
+  - /experiment/unlearn/muse/default
+  - override /trainer: OPD
+
+trainer:
+  method_args:
+    # Gold retrained teacher. The launcher overrides this for each model and split.
+    forget_teacher_type: retrained
+    forget_teacher_path: muse-bench/MUSE-news_retrain
+    teacher_tokenizer_args:
+      pretrained_model_name_or_path: ${model.tokenizer_args.pretrained_model_name_or_path}
+    forget_teacher_privilege: none
+    forget_teacher_objective: minimize_difference

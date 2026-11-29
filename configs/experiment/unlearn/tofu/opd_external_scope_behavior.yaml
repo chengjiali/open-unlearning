@@ -1,0 +1,19 @@
+# @package _global_
+
+defaults:
+  - /experiment/unlearn/tofu/default
+  - override /trainer: OPD
+
+trainer:
+  method_args:
+    # External teacher with scope and behavior context.
+    forget_teacher_type: external
+    forget_teacher_path: ???
+    forget_teacher_privilege: scope_behavior
+    forget_teacher_objective: minimize_difference
+
+data:
+  forget:
+    TOFU_QA_forget:
+      args:
+        include_opd_metadata: true

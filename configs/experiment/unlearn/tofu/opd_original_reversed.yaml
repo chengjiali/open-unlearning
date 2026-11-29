@@ -1,0 +1,13 @@
+# @package _global_
+
+defaults:
+  - /experiment/unlearn/tofu/default
+  - override /trainer: OPD
+
+trainer:
+  method_args:
+    # Original-model reversed OPD teacher.
+    forget_teacher_type: original
+    forget_teacher_path: null
+    forget_teacher_privilege: none
+    forget_teacher_objective: maximize_difference

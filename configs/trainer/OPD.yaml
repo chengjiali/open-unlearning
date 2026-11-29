@@ -1,0 +1,40 @@
+defaults:
+  - finetune
+
+handler: OPD
+method_args:
+  gamma: 1.0
+  alpha: 1.0
+  retain_loss_type: OPD
+  trajectory_type: on_policy
+  retain_trajectory_type: on_policy
+  on_policy_fraction: null
+  off_policy_source: null
+  max_new_tokens: 64
+  use_vllm: true
+  vllm_device: "1"
+  vllm_gpu_memory_utilization: 0.85
+  vllm_max_model_len: 2048
+  vllm_server_timeout: 300
+  do_sample: true
+  temperature: 1.0
+  top_p: 1.0
+  top_k: 0
+  prefix_length: null
+  supervision_type: full_distribution
+  supervision_top_k: null
+  supervision_top_k_support: null
+  divergence_type: jsd
+  jsd_alpha: null
+  entropy_threshold: null
+  forward_kl_weight: null
+  skew_alpha: null
+  # Supported teachers: original, retrained, privileged_self, and external.
+  forget_teacher_type: retrained
+  forget_teacher_path: null
+  forget_teacher_privilege: none
+  forget_teacher_objective: minimize_difference
+  teacher_torch_dtype: null
+  teacher_model_args: {}
+  teacher_tokenizer_args: {}
+  teacher_local_files_only: false

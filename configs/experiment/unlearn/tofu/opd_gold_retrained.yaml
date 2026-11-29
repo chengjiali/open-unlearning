@@ -1,0 +1,13 @@
+# @package _global_
+
+defaults:
+  - /experiment/unlearn/tofu/default
+  - override /trainer: OPD
+
+trainer:
+  method_args:
+    # Gold retrained teacher evaluated on each student rollout prefix.
+    forget_teacher_type: retrained
+    forget_teacher_path: open-unlearning/tofu_Llama-3.2-1B-Instruct_retain90
+    forget_teacher_privilege: none
+    forget_teacher_objective: minimize_difference

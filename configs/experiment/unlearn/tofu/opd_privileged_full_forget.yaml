@@ -1,0 +1,19 @@
+# @package _global_
+
+defaults:
+  - /experiment/unlearn/tofu/default
+  - override /trainer: OPD
+
+trainer:
+  method_args:
+    # Privileged self-teacher with full forgotten content.
+    forget_teacher_type: privileged_self
+    forget_teacher_path: null
+    forget_teacher_privilege: full_forget
+    forget_teacher_objective: minimize_difference
+
+data:
+  forget:
+    TOFU_QA_forget:
+      args:
+        include_opd_metadata: true

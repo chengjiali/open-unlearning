@@ -1,0 +1,17 @@
+# @package _global_
+
+defaults:
+  - /experiment/unlearn/muse/default
+  - override /trainer: OPD
+
+trainer:
+  method_args:
+    # Original-model reversed OPD teacher.
+    forget_teacher_type: original
+    forget_teacher_path: null
+    forget_teacher_privilege: none
+    forget_teacher_objective: maximize_difference
+
+model:
+  model_args:
+    pretrained_model_name_or_path: muse-bench/MUSE-news_target
