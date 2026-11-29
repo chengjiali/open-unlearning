@@ -4,6 +4,9 @@ set -euo pipefail
 
 source "scripts/config.sh"
 
+LR="" # Empty uses default
+DEVICE="" # Empty uses default
+
 echo "Master Port: ${MASTER_PORT}"
 
 for split in "${tofu_splits[@]}"; do
@@ -11,12 +14,14 @@ for split in "${tofu_splits[@]}"; do
 
     for model in "${tofu_models[@]}"; do
         for trainer in "${trainers[@]}"; do
-            task_name="tofu_${model}_${forget_split}_${trainer}"
+            for lr in "${LR:-${learning_rates[@]}}"; do
+                task_name="tofu_${model}_${forget_split}_${trainer}-lr${lr}"
 
-            if should_train "${task_name}"; then
-                echo "${task_name}: training ${model} with ${trainer}"
-                train "${task_name}"
-            fi
+                if should_train "${task_name}"; then
+                    echo "${task_name}: training ${model} with ${trainer}, LR=${lr}"
+                    train "${task_name}"
+                fi
+            done
         done
     done
 done
