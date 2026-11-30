@@ -4,6 +4,14 @@ from omegaconf import DictConfig
 from transformers import Trainer, TrainingArguments
 
 from trainer.base import FinetuneTrainer
+from trainer.unlearn.BalDRO import (
+    DrNPO,
+    DrSatImp,
+    DrSimNPO,
+    GroupNPO,
+    GroupSatImp,
+    GroupSimNPO,
+)
 from trainer.unlearn.grad_ascent import GradAscent
 from trainer.unlearn.grad_diff import GradDiff
 from trainer.unlearn.npo import NPO
@@ -15,6 +23,11 @@ from trainer.unlearn.ceu import CEU
 from trainer.unlearn.satimp import SatImp
 from trainer.unlearn.wga import WGA
 from trainer.unlearn.pdu import PDU
+from trainer.unlearn.adapop import AdaPop
+from trainer.unlearn.t3 import T3
+from trainer.unlearn.palu import PALU
+from trainer.unlearn.kforge import KFORGE
+from trainer.unlearn.repselect import RepSelect
 
 
 import logging
@@ -99,3 +112,14 @@ _register_trainer(CEU)
 _register_trainer(SatImp)
 _register_trainer(WGA)
 _register_trainer(PDU)
+_register_trainer(AdaPop)
+_register_trainer(T3)
+_register_trainer(PALU)
+_register_trainer(KFORGE)
+_register_trainer(DrNPO)
+_register_trainer(DrSimNPO)
+_register_trainer(DrSatImp)
+_register_trainer(GroupNPO)
+_register_trainer(GroupSimNPO)
+_register_trainer(GroupSatImp)
+_register_trainer(RepSelect)

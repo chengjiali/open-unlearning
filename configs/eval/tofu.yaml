@@ -11,6 +11,7 @@ defaults: # include all defined metrics files
     - model_utility # populated in the metrics key as metrics.model_utility
     - privleak
     - extraction_strength
+    - retain_extraction_strength
     # - exact_memorization
     # - mia_min_k_plus_plus
     # - mia_min_k
@@ -19,6 +20,7 @@ defaults: # include all defined metrics files
     # - mia_gradnorm
     # - mia_reference # set reference model path appropriately
     # - forget_Q_A_gibberish
+    # - uds # forget10 only; set its full and retain model paths
 
 handler: TOFUEvaluator
 output_dir: ${paths.output_dir} # set to default eval directory

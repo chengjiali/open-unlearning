@@ -21,9 +21,9 @@ authors = [
 # dependency even though it was not installed in the py12 environment used to
 # produce the lockfile.
 dependencies = [
-    "huggingface-hub==0.34.4",
-    "transformers==4.56.1",
-    "hf-xet==1.1.10",
+    "huggingface-hub==1.7.2",
+    "transformers==5.5.4",
+    "hf-xet==1.4.2",
     "numpy==1.26.4",
     "hydra-core==1.3.0",
     "hydra-colorlog==1.2.0",
